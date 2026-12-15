@@ -26,4 +26,5 @@ jobs:
         run: |
           cp app/build/outputs/apk/debug/app-debug.apk SRG5000P.apk
           gh release delete latest --yes --cleanup-tag 2>/dev/null || true
-          gh release create latest SRG5000P.apk --title "SRG-5000P (build automatyczny)" --notes "Debug APK. Nietestowane na sprzecie." --target "${{ github.sha }}"
+          (cd termux && zip -qr ../SRG5000P-termux.zip .)
+          gh release create latest SRG5000P.apk SRG5000P-termux.zip --title "SRG-5000P (build automatyczny)" --notes "Debug APK. Nietestowane na sprzecie." --target "${{ github.sha }}"
