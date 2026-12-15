@@ -5,7 +5,7 @@ import android.graphics.*
 import android.view.MotionEvent
 import android.view.View
 
-/** Obudowa SRG-5000P rysowana natywnie (Canvas) - bez HTML/WebView. Uklad logiczny 930x640 skalowany do ekranu. */
+/** Obudowa SRG-5000P (Canvas, bez HTML). W otworze: ekran oryginalnego programu (VNC). Dotyk w ekran = mysz, przyciski = klawisze. */
 class BezelView(ctx: Context) : View(ctx) {
     private class Btn(val name: String, val x: Float, val y: Float, val w: Float, val h: Float, val label: String, val round: Boolean = false)
     private val LW = 930f; private val LH = 640f
@@ -18,11 +18,13 @@ class BezelView(ctx: Context) : View(ctx) {
         Btn("F5", rx + 18, 150f, 66f, 56f, "⊘"), Btn("F6", rx + 18, 230f, 66f, 56f, "⇄"),
         Btn("C", rx + 18, 310f, 66f, 56f, "C"), Btn("ENTER", rx + 2, 470f, 100f, 64f, "ENTER ↵")
     )
-    var screenLines: List<String> = emptyList(); set(v) { field = v; postInvalidate() }
+    @Volatile var frame: Bitmap? = null
+    var message: String = ""; set(v) { field = v; postInvalidate() }
     var powerOn = true; set(v) { field = v; postInvalidate() }
-    var onKey: (String, Boolean) -> Unit = { _, _ -> }   // (nazwa, dlugie_przytrzymanie)
-    private var pressed: Btn? = null; private var downT = 0L
-    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    var onKey: (String, Boolean) -> Unit = { _, _ -> }
+    var onPointer: (Int, Int, Int) -> Unit = { _, _, _ -> }   // x,y w pikselach ekranu, maska przyciskow
+    private var pressed: Btn? = null; private var downT = 0L; private var inScreen = false
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG); private val fp = Paint(Paint.FILTER_BITMAP_FLAG)
     private fun sc() = minOf(width / LW, height / LH)
     private fun ox() = (width - LW * sc()) / 2; private fun oy() = (height - LH * sc()) / 2
 
@@ -32,12 +34,13 @@ class BezelView(ctx: Context) : View(ctx) {
         p.style = Paint.Style.FILL; p.color = Color.parseColor("#8f8c84"); c.drawRoundRect(4f, 4f, LW - 4, LH - 4, 28f, 28f, p)
         p.color = Color.parseColor("#6d6b64"); c.drawRoundRect(hx - 14, hy - 14, hx + hw + 14, hy + hh + 14, 14f, 14f, p)
         p.color = Color.BLACK; c.drawRect(hx, hy, hx + hw, hy + hh, p)
-        if (powerOn) { p.color = Color.parseColor("#9fe8a0"); p.textSize = 22f; p.typeface = Typeface.MONOSPACE
-            screenLines.forEachIndexed { i, s -> c.drawText(s, hx + 12, hy + 34 + i * 28f, p) } }
-        else { p.color = Color.parseColor("#555555"); p.textSize = 20f; c.drawText("Wylaczony - czerwony przycisk wlacza", hx + 120, hy + hh / 2, p) }
-        p.color = Color.parseColor("#222222"); c.drawOval(rx + 40, 62f, rx + 66, 88f, p)           // czujnik (wyglad)
-        p.color = Color.parseColor("#c9c6bd"); c.drawRect(rx + 14, 100f, rx + 88, 134f, p)         // czytnik (wyglad)
-        p.color = Color.parseColor("#111111"); c.drawOval(42f, 480f, 104f, 542f, p)                 // stacyjka (wyglad)
+        val bm = frame
+        if (powerOn && bm != null) c.drawBitmap(bm, null, RectF(hx, hy, hx + hw, hy + hh), fp)
+        else { p.color = Color.parseColor("#888888"); p.textSize = 20f; p.typeface = Typeface.DEFAULT
+            c.drawText(if (!powerOn) "Wylaczony - czerwony przycisk wlacza" else message, hx + 30, hy + hh / 2, p) }
+        p.color = Color.parseColor("#222222"); c.drawOval(rx + 40, 62f, rx + 66, 88f, p)
+        p.color = Color.parseColor("#c9c6bd"); c.drawRect(rx + 14, 100f, rx + 88, 134f, p)
+        p.color = Color.parseColor("#111111"); c.drawOval(42f, 480f, 104f, 542f, p)
         for (b in btns) {
             val down = b === pressed
             if (b.round) { p.color = if (powerOn) Color.parseColor("#d00000") else Color.parseColor("#4a1515"); c.drawOval(b.x, b.y, b.x + b.w, b.y + b.h, p) }
@@ -53,17 +56,26 @@ class BezelView(ctx: Context) : View(ctx) {
         c.restore()
     }
 
-    private fun hit(ex: Float, ey: Float): Btn? {
-        val x = (ex - ox()) / sc(); val y = (ey - oy()) / sc()
-        return btns.firstOrNull { x >= it.x && x <= it.x + it.w && y >= it.y && y <= it.y + it.h }
-    }
+    private fun lx(ex: Float) = (ex - ox()) / sc()
+    private fun ly(ey: Float) = (ey - oy()) / sc()
+    private fun hit(ex: Float, ey: Float): Btn? { val x = lx(ex); val y = ly(ey)
+        return btns.firstOrNull { x >= it.x && x <= it.x + it.w && y >= it.y && y <= it.y + it.h } }
+    private fun inHole(ex: Float, ey: Float) = lx(ex) in hx..(hx + hw) && ly(ey) in hy..(hy + hh)
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
+        val sx = (lx(e.x) - hx).toInt(); val sy = (ly(e.y) - hy).toInt()
         when (e.actionMasked) {
-            MotionEvent.ACTION_DOWN -> { pressed = hit(e.x, e.y); downT = System.currentTimeMillis(); invalidate() }
-            MotionEvent.ACTION_UP -> { val b = pressed; pressed = null; invalidate()
-                if (b != null && hit(e.x, e.y) === b) onKey(b.name, System.currentTimeMillis() - downT > 700) }
-            MotionEvent.ACTION_CANCEL -> { pressed = null; invalidate() }
+            MotionEvent.ACTION_DOWN -> {
+                if (powerOn && inHole(e.x, e.y)) { inScreen = true; onPointer(sx, sy, 1) }
+                else { pressed = hit(e.x, e.y); downT = System.currentTimeMillis(); invalidate() }
+            }
+            MotionEvent.ACTION_MOVE -> if (inScreen) onPointer(sx, sy, 1)
+            MotionEvent.ACTION_UP -> {
+                if (inScreen) { onPointer(sx, sy, 0); inScreen = false }
+                else { val b = pressed; pressed = null; invalidate()
+                    if (b != null && hit(e.x, e.y) === b) onKey(b.name, System.currentTimeMillis() - downT > 700) }
+            }
+            MotionEvent.ACTION_CANCEL -> { if (inScreen) onPointer(sx, sy, 0); inScreen = false; pressed = null; invalidate() }
         }
         return true
     }

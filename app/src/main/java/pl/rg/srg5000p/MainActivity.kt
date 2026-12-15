@@ -2,74 +2,54 @@ package pl.rg.srg5000p
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Context
 import android.os.Bundle
 import android.view.View
+import android.widget.EditText
 
-/** Natywny tester tablic w obudowie SRG-5000P. Nic nie jest wysylane automatycznie ani po polaczeniu; kazda ramka wymaga zatwierdzenia.
- *  Brak skanowania adresow, brak petli retransmisji, brak komend zmieniajacych konfiguracje/adres/firmware (0x38 reset pominiety). */
+/** Obudowa SRG-5000P + ekran oryginalnego programu (VNC z Linuksa w Termux, 127.0.0.1:5900). Przyciski = klawisze do programu.
+ *  Klawisze (F1-F6, Backspace=C, Enter) sa HIPOTETYCZNE - nie potwierdzone sprzetowo. */
 class MainActivity : Activity() {
     private lateinit var view: BezelView
-    private lateinit var link: SerialLink
-    private val logLines = ArrayDeque<String>()
-    private var addr = 17
-    private var cmd = 0
-    private var writeMode = false
-    private val bauds = listOf(4800, 9600, 19200)
-    private val cmdsRead = listOf("STAN (tylko odczyt)", "0x00 ID (tylko odczyt)")
-    private val cmdsWrite = listOf("0x0A Wyczysc", "0x08 Wyswietl")
-    private fun cmds() = if (writeMode) cmdsRead + cmdsWrite else cmdsRead
+    private lateinit var vnc: VncClient
+    private val keys = mapOf("F1" to 0xFFBE, "F2" to 0xFFBF, "F3" to 0xFFC0, "F4" to 0xFFC1, "F5" to 0xFFC2, "F6" to 0xFFC3, "C" to 0xFF08, "ENTER" to 0xFF0D)
 
     override fun onCreate(s: Bundle?) {
         super.onCreate(s)
         view = BezelView(this); setContentView(view)
         view.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-        link = SerialLink(this) { m -> runOnUiThread { log(m) } }
+        vnc = VncClient({ bm -> view.frame = bm; view.postInvalidate() }, { m -> view.message = m })
+        view.onPointer = { x, y, m -> vnc.pointer(x, y, m) }
         view.onKey = { k, long -> key(k, long) }
-        log("Start. Nic nie jest wysylane bez Twojego zatwierdzenia."); refresh()
+        connect()
     }
 
-    private fun log(m: String) { logLines.addLast(m); while (logLines.size > 9) logLines.removeFirst(); refresh() }
-
-    private fun frame(): ByteArray = when (cmds()[cmd]) {
-        cmdsRead[0] -> RgProtocol.stateFrame(addr)
-        cmdsRead[1] -> RgProtocol.frame(addr, 0x00)
-        cmdsWrite[0] -> RgProtocol.frame(addr, 0x0A)
-        else -> RgProtocol.frame(addr, 0x08)
+    private fun prefs() = getSharedPreferences("rg", Context.MODE_PRIVATE)
+    private fun connect() {
+        val hp = prefs().getString("hp", "127.0.0.1:5900")!!.split(":")
+        view.powerOn = true; view.message = "Lacze z programem w Termux..."
+        vnc.start(hp[0], hp.getOrNull(1)?.toIntOrNull() ?: 5900)
     }
-
-    private fun refresh() {
-        val l = mutableListOf(
-            "ADRES: %d  KOMENDA: %s".format(addr, cmds()[cmd]),
-            "USB: %s  %d 8N1  TRYB ZAPISU: %s".format(if (link.connected) "POLACZONY" else "brak", link.baud, if (writeMode) "TAK" else "nie"),
-            "RAMKA: " + RgProtocol.hex(frame()), "-".repeat(40))
-        l += logLines
-        view.screenLines = l.map { if (it.length > 52) it.take(52) else it }
-    }
-
-    private fun confirm(t: String, ok: () -> Unit) =
-        AlertDialog.Builder(this).setTitle("Potwierdzenie").setMessage(t).setNegativeButton("Anuluj", null)
-            .setPositiveButton("Potwierdzam") { _, _ -> ok() }.show()
 
     private fun key(k: String, long: Boolean) {
         when (k) {
-            "F1" -> addr = (addr + 63) % 64                              // adres -1
-            "F2" -> addr = (addr + 1) % 64                               // adres +1
-            "F3" -> cmd = (cmd + cmds().size - 1) % cmds().size
-            "F4" -> cmd = (cmd + 1) % cmds().size
-            "F5" -> if (link.connected) link.disconnect() else link.connect()
-            "F6" -> { link.baud = bauds[(bauds.indexOf(link.baud) + 1) % bauds.size]; if (link.connected) log("Predkosc zadziala po ponownym polaczeniu") }
-            "C" -> if (long) {
-                if (!writeMode) confirm("Wlaczyc TRYB ZAPISU (komendy zmieniajace tablice: wyczysc/wyswietl)?") { writeMode = true; cmd = 0; refresh() }
-                else { writeMode = false; cmd = 0 }
-            } else logLines.clear()
-            "ENTER" -> {
-                val f = frame()
-                confirm("Wyslac RAMKE?\nAdres %d\n%s\n%d 8N1".format(addr, RgProtocol.hex(f), link.baud)) { link.send(f) }
-            }
-            "POWER" -> { if (view.powerOn) confirm("Wylaczyc (rozlaczyc USB i wyjsc)?") { link.disconnect(); view.powerOn = false; finish() } else view.powerOn = true }
+            "POWER" -> if (view.powerOn)
+                AlertDialog.Builder(this).setTitle("Potwierdzenie").setMessage("Wylaczyc ekran (rozlaczyc od programu)? Program w Termux dziala dalej.")
+                    .setNegativeButton("Anuluj", null).setPositiveButton("Potwierdzam") { _, _ -> vnc.stop(); view.powerOn = false }.show()
+            else connect()
+            "F5" -> if (long) {
+                val et = EditText(this); et.setText(prefs().getString("hp", "127.0.0.1:5900"))
+                AlertDialog.Builder(this).setTitle("Adres VNC (host:port)").setView(et).setNegativeButton("Anuluj", null)
+                    .setPositiveButton("Zapisz") { _, _ -> prefs().edit().putString("hp", et.text.toString().trim()).apply(); vnc.stop(); connect() }.show()
+            } else send("F5")
+            else -> send(k)
         }
-        refresh()
     }
 
-    override fun onDestroy() { link.disconnect(); super.onDestroy() }
+    private fun send(k: String) {
+        val sym = keys[k] ?: return
+        Thread { vnc.key(sym, true); Thread.sleep(80); vnc.key(sym, false) }.start()
+    }
+
+    override fun onDestroy() { vnc.stop(); super.onDestroy() }
 }

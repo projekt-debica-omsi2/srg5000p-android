@@ -1,0 +1,6 @@
+# Skopiuj jako ~/rg/rg.conf. Domyslnie (brak pliku) porty to SNIFFER - nic nie idzie na RS485.
+# Prawdziwy RS485: uruchom na telefonie aplikacje-mostek USB-RS485 -> TCP (podlaczony konwerter przez OTG),
+# ustaw w niej predkosc (zacznij od 9600 8N1 - NIEPOTWIERDZONE dla tablic; jesli cisza, sprobuj 19200/4800),
+# NIE wymuszaj RTS/DTR jesli konwerter sam przelacza kierunek. Potem odkomentuj:
+#HS1_TCP=127.0.0.1:2000
+#HS3_TCP=127.0.0.1:2001
